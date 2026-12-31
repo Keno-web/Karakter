@@ -112,6 +112,19 @@ if tris > TARGET_TRIS:
     bpy.ops.object.modifier_apply(modifier="dec")
     print("Tris akhir:", len(mesh.data.polygons))
 
+# UV dan vertex color dengan nama yang diminta Sollumz
+uvs = mesh.data.uv_layers
+if uvs:
+    uvs[0].name = "UVMap 0"
+else:
+    uvs.new(name="UVMap 0")
+if "UVMap 1" not in uvs:
+    uvs.new(name="UVMap 1")
+for cname, rgba in (("Color 1", (1, 1, 1, 1)), ("Color 2", (0, 0, 0, 1))):
+    ca = mesh.data.color_attributes.get(cname) or mesh.data.color_attributes.new(cname, "BYTE_COLOR", "CORNER")
+    for d in ca.data:
+        d.color = rgba
+
 # ---------- 5. Pisah mesh per komponen ped ----------
 def cat_of(name):
     if any(k in name for k in ("Head", "Neck")):
@@ -122,15 +135,35 @@ def cat_of(name):
         return "lowr_000_u"
     return "uppr_000_u"
 
+def skel_of(name):
+    """Tulang SKEL_ terdekat (diri sendiri atau induk)."""
+    bone = arm.data.bones.get(name)
+    while bone and not bone.name.startswith("SKEL_"):
+        bone = bone.parent
+    return bone.name if bone and bone.name != "SKEL_ROOT" else "SKEL_Pelvis"
+
 vg_names = {vg.index: vg.name for vg in mesh.vertex_groups}
 me = mesh.data
 vcat = []
 for v in me.vertices:
     if v.groups:
-        g = max(v.groups, key=lambda x: x.weight)
-        vcat.append(cat_of(vg_names[g.group]))
+        n = vg_names[max(v.groups, key=lambda x: x.weight).group]
+        vcat.append("hair_000_r" if "Hair" in n else cat_of(skel_of(n)))
     else:
         vcat.append("uppr_000_u")
+print("Vertex per komponen:", Counter(vcat))
+
+# bobot tulang non-GTA (J_Sec dll.) dipindah ke induk SKEL_
+for old in [g.name for g in mesh.vertex_groups if not g.name.startswith("SKEL_")]:
+    src = mesh.vertex_groups[old]
+    dst_name = skel_of(old)
+    dst = mesh.vertex_groups.get(dst_name) or mesh.vertex_groups.new(name=dst_name)
+    for v in me.vertices:
+        for g in v.groups:
+            if g.group == src.index:
+                dst.add([v.index], g.weight, "ADD")
+                break
+    mesh.vertex_groups.remove(src)
 fcat = [Counter(vcat[i] for i in p.vertices).most_common(1)[0][0] for p in me.polygons]
 
 parts = []
@@ -150,6 +183,41 @@ for cat in sorted(set(fcat)):
     parts.append(o)
 bpy.data.objects.remove(mesh)
 
+# ---------- Tekstur: simpan sebagai DDS + mipmap ----------
+import numpy as np, struct
+
+def diffuse_of(mat):
+    nodes = mat.node_tree.nodes
+    for n in nodes:
+        if n.type == "BSDF_PRINCIPLED" and n.inputs["Base Color"].is_linked:
+            src = n.inputs["Base Color"].links[0].from_node
+            if src.type == "TEX_IMAGE":
+                return src.image
+    return next((n.image for n in nodes if n.type == "TEX_IMAGE" and n.image), None)
+
+def to_dds(img, name, size=1024):
+    img = img.copy()
+    img.scale(size, size)
+    px = np.empty(size * size * 4, dtype=np.float32)
+    img.pixels.foreach_get(px)
+    px = px.reshape(size, size, 4)[::-1]
+    levels = [px]
+    while levels[-1].shape[0] > 4:
+        p = levels[-1]
+        h = p.shape[0] // 2
+        levels.append(p.reshape(h, 2, h, 2, 4).mean(axis=(1, 3)))
+    head = [124, 0x2100F, size, size, size * 4, 0, len(levels)] + [0] * 11
+    head += [32, 0x41, 0, 32, 0xFF0000, 0xFF00, 0xFF, 0xFF000000]
+    head += [0x401008, 0, 0, 0, 0]
+    path = os.path.join(OUT, name + ".dds")
+    with open(path, "wb") as f:
+        f.write(b"DDS " + struct.pack("<31I", *head))
+        for lv in levels:
+            f.write((np.clip(lv[..., [2, 1, 0, 3]], 0, 1) * 255 + 0.5).astype(np.uint8).tobytes())
+    out = bpy.data.images.load(path)
+    out.name = name
+    return out
+
 # ---------- 6. Susun struktur Sollumz & export ----------
 try:
     import importlib
@@ -167,24 +235,37 @@ try:
 
     # armature = drawable (struktur ped rigged di Sollumz)
     arm.name = PED_NAME
-    arm.sollum_type = "sollumz_drawable"
+    arm.sollum_type = "sollumz_drawable_dictionary"
 
     SHADER_CACHE = {}
     for o in parts:
+        comp = o.name
+        o.name = comp + "_mesh"
+        drw = bpy.data.objects.new(comp, None)
+        bpy.context.collection.objects.link(drw)
+        drw.sollum_type = "sollumz_drawable"
+        drw.parent = arm
         o.sollum_type = "sollumz_drawable_model"
-        o.parent = arm
+        o.parent = drw
         for slot in o.material_slots:
             if slot.material is None:
                 continue
             key = slot.material.name
             if key not in SHADER_CACHE:
                 old = slot.material
-                tex = next((n.image for n in old.node_tree.nodes
-                            if n.type == "TEX_IMAGE" and n.image), None)
+                tex = diffuse_of(old)
+                if tex:
+                    tex = to_dds(tex, f"{PED_NAME}_diff_{len(SHADER_CACHE):03d}")
+                else:
+                    print("Tekstur tidak ditemukan:", key)
                 mat = create_shader("ped.sps")
                 for n in mat.node_tree.nodes:
                     if n.type == "TEX_IMAGE" and n.name == "DiffuseSampler" and tex:
                         n.image = tex
+                        try:
+                            n.texture_properties.embedded = True
+                        except Exception as e:
+                            print("Embed gagal:", e)
                 SHADER_CACHE[key] = mat
             slot.material = SHADER_CACHE[key]
         # daftarkan mesh ke slot LOD High
@@ -197,11 +278,15 @@ try:
     arm.select_set(True)
     bpy.context.view_layer.objects.active = arm
     bpy.ops.sollumz.export_assets(directory=OUT)
-    print("Export selesai ke", OUT)
+    ydd = glob.glob(os.path.join(OUT, "**", "*.ydd"), recursive=True)
+    if not ydd:
+        raise RuntimeError(".ydd tidak terbentuk")
+    print("Export selesai:", ydd)
 except Exception as e:
     import traceback
     traceback.print_exc()
     print("Export Sollumz gagal:", e)
+    sys.exit(1)
 
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUT, "ped_prepared.blend"))
 print(glob.glob(OUT + "/*"))
