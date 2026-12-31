@@ -71,6 +71,34 @@ for b in arm.data.bones:
     else:
         print("Tulang tidak dipetakan:", b.name)
 
+# Tag tulang standar GTA (supaya animasi game cocok). Tulang lain dihitung otomatis dari nama.
+TAGS = {
+    "SKEL_Pelvis": 11816, "SKEL_L_Thigh": 58271, "SKEL_L_Calf": 63931, "SKEL_L_Foot": 14201,
+    "SKEL_L_Toe0": 2108, "SKEL_R_Thigh": 51826, "SKEL_R_Calf": 36864, "SKEL_R_Foot": 52301,
+    "SKEL_R_Toe0": 20781, "SKEL_Spine0": 23553, "SKEL_Spine1": 24816, "SKEL_Spine2": 24817,
+    "SKEL_Neck_1": 39317, "SKEL_Head": 31086, "SKEL_L_Clavicle": 64729, "SKEL_L_UpperArm": 45509,
+    "SKEL_L_Forearm": 61163, "SKEL_L_Hand": 18905, "SKEL_R_Clavicle": 10706,
+    "SKEL_R_UpperArm": 40269, "SKEL_R_Forearm": 28252, "SKEL_R_Hand": 57005,
+}
+# SKEL_ROOT: tulang akar di bawah pelvis
+bpy.context.view_layer.objects.active = arm
+bpy.ops.object.mode_set(mode="EDIT")
+eb = arm.data.edit_bones
+pelvis = eb.get("SKEL_Pelvis")
+if pelvis and "SKEL_ROOT" not in eb:
+    root = eb.new("SKEL_ROOT")
+    root.head = (pelvis.head.x, pelvis.head.y, 0.0)
+    root.tail = (pelvis.head.x, pelvis.head.y, 0.1)
+    pelvis.parent = root
+bpy.ops.object.mode_set(mode="OBJECT")
+try:
+    for b in arm.data.bones:
+        if b.name in TAGS:
+            b.bone_properties.use_manual_tag = True
+            b.bone_properties.manual_tag = TAGS[b.name]
+except Exception as e:
+    print("Set tag gagal:", e)
+
 # ---------- 4. Decimate ----------
 mesh.data.calc_loop_triangles()
 tris = len(mesh.data.loop_triangles)
@@ -124,11 +152,9 @@ bpy.data.objects.remove(mesh)
 
 # ---------- 6. Susun struktur Sollumz & export ----------
 try:
-    from bpy import context as C
     import importlib
     create_shader = None
-    for name in ("Sollumz.ydr.gta5.shader_materials", "Sollumz.ydr.shader_materials",
-                 "Sollumz.shared.shader_materials"):
+    for name in ("Sollumz.ydr.shader_materials", "Sollumz.ydr.gta5.shader_materials"):
         try:
             create_shader = importlib.import_module(name).create_shader
             print("Pakai modul shader:", name)
@@ -136,30 +162,22 @@ try:
         except Exception:
             pass
     if create_shader is None:
-        for name, m in list(sys.modules.items()):
-            if "shader" in name.lower() and "sollumz" in name.lower():
-                print("modul:", name, "create_shader" in dir(m))
-                if hasattr(m, "create_shader"):
-                    create_shader = m.create_shader
-                    break
-    if create_shader is None:
         raise RuntimeError("create_shader tidak ditemukan di Sollumz")
+    from Sollumz.sollumz_properties import LODLevel
+
+    # armature = drawable (struktur ped rigged di Sollumz)
+    arm.name = PED_NAME
+    arm.sollum_type = "sollumz_drawable"
+
     SHADER_CACHE = {}
-    drawable = bpy.data.objects.new(PED_NAME, None)
-    bpy.context.collection.objects.link(drawable)
-    drawable.sollum_type = "sollumz_drawable"
-    arm.parent = drawable
     for o in parts:
         o.sollum_type = "sollumz_drawable_model"
-        o.parent = drawable
-        # shader ped Sollumz (satu material dipakai bersama)
-        try:
-            for slot in o.material_slots:
-                if slot.material is None:
-                    continue
-                if slot.material.name in SHADER_CACHE:
-                    slot.material = SHADER_CACHE[slot.material.name]
-                    continue
+        o.parent = arm
+        for slot in o.material_slots:
+            if slot.material is None:
+                continue
+            key = slot.material.name
+            if key not in SHADER_CACHE:
                 old = slot.material
                 tex = next((n.image for n in old.node_tree.nodes
                             if n.type == "TEX_IMAGE" and n.image), None)
@@ -167,21 +185,23 @@ try:
                 for n in mat.node_tree.nodes:
                     if n.type == "TEX_IMAGE" and n.name == "DiffuseSampler" and tex:
                         n.image = tex
-                SHADER_CACHE[old.name] = mat
-                slot.material = mat
-        except Exception as e:
-            print("Shader Sollumz gagal (atur manual):", e)
+                SHADER_CACHE[key] = mat
+            slot.material = SHADER_CACHE[key]
+        # daftarkan mesh ke slot LOD High
+        lods = o.sz_lods
+        lods.get_lod(LODLevel.HIGH).mesh = o.data
+        lods.active_lod_level = LODLevel.HIGH
+        print("Model siap:", o.name, "mat:", [m.name for m in o.data.materials])
 
     bpy.ops.object.select_all(action="DESELECT")
-    drawable.select_set(True)
-    bpy.context.view_layer.objects.active = drawable
+    arm.select_set(True)
+    bpy.context.view_layer.objects.active = arm
     bpy.ops.sollumz.export_assets(directory=OUT)
     print("Export selesai ke", OUT)
 except Exception as e:
+    import traceback
+    traceback.print_exc()
     print("Export Sollumz gagal:", e)
-    # fallback: simpan .blend supaya bisa dilanjut manual
-    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUT, "ped_prepared.blend"))
-    sys.exit(0)
 
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUT, "ped_prepared.blend"))
 print(glob.glob(OUT + "/*"))
