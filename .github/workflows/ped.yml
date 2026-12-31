@@ -1,0 +1,37 @@
+name: GLB to Ped
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pasang Blender
+        shell: pwsh
+        run: choco install blender -y --no-progress
+
+      - name: Unduh Sollumz
+        shell: pwsh
+        run: |
+          gh release download -R Skylumz/Sollumz -p "*.zip" -D sollumz
+          Get-ChildItem sollumz
+
+      - name: Konversi
+        shell: pwsh
+        run: |
+          $blender = (Get-ChildItem "C:\Program Files\Blender Foundation" -Recurse -Filter blender.exe | Select-Object -First 1).FullName
+          $glb = (Get-ChildItem input -Filter *.glb | Select-Object -First 1).FullName
+          $zip = (Get-ChildItem sollumz -Filter *.zip | Select-Object -First 1).FullName
+          $env:INPUT_GLB = $glb
+          $env:SOLLUMZ_ZIP = $zip
+          $env:OUT_DIR = "$PWD\output"
+          & $blender -b -P convert.py
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ped
+          path: output/
