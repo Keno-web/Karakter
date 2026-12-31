@@ -126,8 +126,24 @@ bpy.data.objects.remove(mesh)
 try:
     from bpy import context as C
     import importlib
-    sm = importlib.import_module("Sollumz.ydr.gta5.shader_materials")
-    create_shader = sm.create_shader
+    create_shader = None
+    for name in ("Sollumz.ydr.gta5.shader_materials", "Sollumz.ydr.shader_materials",
+                 "Sollumz.shared.shader_materials"):
+        try:
+            create_shader = importlib.import_module(name).create_shader
+            print("Pakai modul shader:", name)
+            break
+        except Exception:
+            pass
+    if create_shader is None:
+        for name, m in list(sys.modules.items()):
+            if "shader" in name.lower() and "sollumz" in name.lower():
+                print("modul:", name, "create_shader" in dir(m))
+                if hasattr(m, "create_shader"):
+                    create_shader = m.create_shader
+                    break
+    if create_shader is None:
+        raise RuntimeError("create_shader tidak ditemukan di Sollumz")
     SHADER_CACHE = {}
     drawable = bpy.data.objects.new(PED_NAME, None)
     bpy.context.collection.objects.link(drawable)
