@@ -125,6 +125,10 @@ bpy.data.objects.remove(mesh)
 # ---------- 6. Susun struktur Sollumz & export ----------
 try:
     from bpy import context as C
+    import importlib
+    sm = importlib.import_module("Sollumz.ydr.gta5.shader_materials")
+    create_shader = sm.create_shader
+    SHADER_CACHE = {}
     drawable = bpy.data.objects.new(PED_NAME, None)
     bpy.context.collection.objects.link(drawable)
     drawable.sollum_type = "sollumz_drawable"
@@ -132,19 +136,22 @@ try:
     for o in parts:
         o.sollum_type = "sollumz_drawable_model"
         o.parent = drawable
-        # shader ped; kalau gagal, atur manual di Sollumz
+        # shader ped Sollumz (satu material dipakai bersama)
         try:
-            from Sollumz.shared.shader_materials import create_shader
             for slot in o.material_slots:
-                tex = None
-                for n in slot.material.node_tree.nodes:
-                    if n.type == "TEX_IMAGE":
-                        tex = n.image
-                        break
-                mat = create_shader("ped")
+                if slot.material is None:
+                    continue
+                if slot.material.name in SHADER_CACHE:
+                    slot.material = SHADER_CACHE[slot.material.name]
+                    continue
+                old = slot.material
+                tex = next((n.image for n in old.node_tree.nodes
+                            if n.type == "TEX_IMAGE" and n.image), None)
+                mat = create_shader("ped.sps")
                 for n in mat.node_tree.nodes:
                     if n.type == "TEX_IMAGE" and n.name == "DiffuseSampler" and tex:
                         n.image = tex
+                SHADER_CACHE[old.name] = mat
                 slot.material = mat
         except Exception as e:
             print("Shader Sollumz gagal (atur manual):", e)
